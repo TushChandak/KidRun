@@ -34,6 +34,49 @@ MAX_HIT_PARTICLES = 40
 HEART_SPAWN_COOLDOWN_MIN_MS = 4200
 HEART_SPAWN_COOLDOWN_MAX_MS = 6800
 
+# Kid-friendly obstacle pacing.
+# These values prevent 3-4 obstacles from appearing in a tight line.
+OBSTACLE_MIN_SPAWN_MS = 3400
+OBSTACLE_MAX_SPAWN_MS = 4600
+OBSTACLE_SPAWN_OFFSET_X = 220
+MIN_OBSTACLE_DISTANCE = 760
+MAX_ACTIVE_OBSTACLES = 2
+PLAYER_DANGER_WIDTH = 680
+EARLY_GAME_LOW_ONLY_SCORE = 1800
+
+# ── Floating platforms ────────────────────────────────────────────────────────
+PLATFORM_TILE_W = 80
+PLATFORM_TILE_H = 40
+PLATFORM_MIN_Y = SCREEN_HEIGHT - 110 - 270   # near max-jump height
+PLATFORM_MAX_Y = SCREEN_HEIGHT - 110 - 155   # comfortable one-jump height
+PLATFORM_MIN_TILES = 2
+PLATFORM_MAX_TILES = 4
+PLATFORM_MIN_SPAWN_MS = 5200
+PLATFORM_MAX_SPAWN_MS = 9000
+MAX_ACTIVE_PLATFORMS = 3
+PLATFORM_UNLOCK_SCORE = 300
+
+# ── Coins ─────────────────────────────────────────────────────────────────────
+COIN_SIZE = 34
+COIN_VALUE = 50
+COIN_STAR_VALUE = 1
+COIN_SPACING = 48
+COIN_GROUP_MIN = 3
+COIN_GROUP_MAX = 5
+COIN_MIN_SPAWN_MS = 2000
+COIN_MAX_SPAWN_MS = 4000
+MAX_ACTIVE_COINS = 14
+
+# ── Enemies ───────────────────────────────────────────────────────────────────
+ENEMY_SIZE = 60
+ENEMY_WALK_EXTRA = 1.0          # pixels/frame added to scroll speed
+ENEMY_SQUISH_MS = 480
+ENEMY_STOMP_BOUNCE = -15
+MAX_ACTIVE_ENEMIES = 2
+ENEMY_MIN_SPAWN_MS = 6000
+ENEMY_MAX_SPAWN_MS = 10500
+ENEMY_UNLOCK_SCORE = 1400
+
 ASSET_DIR = Path(__file__).resolve().parent / "Images" / "FlatBoy" / "png"
 KENNEY_PREVIEW_DIR = Path(__file__).resolve().parent / "Images" / "kenney_platformer-kit" / "Previews"
 
@@ -71,6 +114,8 @@ class SoundBank:
                 "duck": self._make_double_tone(360, 300, 0.18, 0.32),
                 "hit": self._make_bounce(220, 120, 0.24, 0.38),
                 "calibration": self._make_double_tone(660, 880, 0.26, 0.34),
+                "coin": self._make_chirp(900, 1200, 0.11, 0.30),
+                "stomp": self._make_bounce(280, 180, 0.18, 0.36),
             }
         except pygame.error:
             self.enabled = False
@@ -501,6 +546,174 @@ class HeartPickup:
         return self.rect.right < -10
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# FloatingPlatform
+# ─────────────────────────────────────────────────────────────────────────────
+class FloatingPlatform:
+    """A grass-block platform that scrolls in from the right.
+
+    Built from tiled kenney grass blocks; falls back to a coloured rect if the
+    preview image is missing.
+    """
+
+    TILE_W = PLATFORM_TILE_W
+    TILE_H = PLATFORM_TILE_H
+
+    def __init__(self, x: int, y: int, tiles: int = 2):
+        self.tiles = tiles
+        self.speed = INITIAL_SCROLL_SPEED
+        width = self.TILE_W * tiles
+        self.rect = pygame.Rect(x, y, width, self.TILE_H)
+        self._tile_img = self._load_tile()
+        self.image = self._build_image(width)
+
+    def _load_tile(self) -> pygame.Surface:
+        for fname in ("platform.png", "block-grass-low.png", "block-grass.png"):
+            img = SpriteLibrary.load_preview(fname, (self.TILE_W, self.TILE_H))
+            if img is not None:
+                return img
+        surf = pygame.Surface((self.TILE_W, self.TILE_H), pygame.SRCALPHA)
+        pygame.draw.rect(surf, (82, 198, 86), surf.get_rect(), border_radius=8)
+        pygame.draw.rect(surf, (108, 224, 128), surf.get_rect().inflate(-12, -12), border_radius=6)
+        return surf
+
+    def _build_image(self, width: int) -> pygame.Surface:
+        surf = pygame.Surface((width, self.TILE_H), pygame.SRCALPHA)
+        for i in range(self.tiles):
+            surf.blit(self._tile_img, (i * self.TILE_W, 0))
+        return surf
+
+    def update(self):
+        self.rect.x -= int(self.speed)
+
+    def draw(self, surface: pygame.Surface):
+        surface.blit(self.image, self.rect)
+
+    def get_platform_rect(self) -> pygame.Rect:
+        return pygame.Rect(self.rect.x + 4, self.rect.y, self.rect.width - 8, 14)
+
+    @property
+    def is_offscreen(self) -> bool:
+        return self.rect.right < -10
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Coin
+# ─────────────────────────────────────────────────────────────────────────────
+class Coin:
+    """Gold coin that bobs up and down and is collected on contact."""
+
+    SIZE = (COIN_SIZE, COIN_SIZE)
+
+    def __init__(self, x: int, y: int):
+        self.speed = INITIAL_SCROLL_SPEED
+        self.rect = pygame.Rect(x, y, *self.SIZE)
+        self.base_y = float(y)
+        self.phase = random.uniform(0, math.tau)
+        self.collected = False
+        self._image = SpriteLibrary.load_preview("coin-gold.png", self.SIZE)
+
+    def update(self):
+        self.rect.x -= int(self.speed)
+        self.phase += 0.10
+        self.rect.y = int(self.base_y + math.sin(self.phase) * 5)
+
+    def draw(self, surface: pygame.Surface):
+        if self.collected:
+            return
+        if self._image is not None:
+            surface.blit(self._image, self.rect)
+        else:
+            cx, cy = self.rect.center
+            pygame.draw.circle(surface, (255, 215, 0), (cx, cy), self.SIZE[0] // 2)
+            pygame.draw.circle(surface, (255, 245, 130), (cx - 4, cy - 4), self.SIZE[0] // 5)
+
+    def get_hitbox(self) -> pygame.Rect:
+        return self.rect.inflate(-10, -10)
+
+    @property
+    def is_offscreen(self) -> bool:
+        return self.rect.right < -10
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Enemy
+# ─────────────────────────────────────────────────────────────────────────────
+class Enemy:
+    """Goomba-style enemy that walks left on the ground.
+
+    Can be **stomped** (player lands on top) for bonus points, or causes the
+    player to lose a life on side contact.
+    """
+
+    NORMAL_SIZE = (ENEMY_SIZE, ENEMY_SIZE)
+    SQUISH_SIZE = (ENEMY_SIZE + 22, ENEMY_SIZE // 2)
+
+    _CHAR_FILES = [
+        "character-oobi.png",
+        "character-oopi.png",
+        "character-oodi.png",
+        "character-oozi.png",
+        "character-ooli.png",
+    ]
+
+    def __init__(self, x: int):
+        self.speed = INITIAL_SCROLL_SPEED
+        self.rect = pygame.Rect(x, GROUND_Y - self.NORMAL_SIZE[1], *self.NORMAL_SIZE)
+        self.squished = False
+        self.squish_at = 0
+        self.dead = False
+
+        char_file = random.choice(self._CHAR_FILES)
+        self._image = SpriteLibrary.load_preview(char_file, self.NORMAL_SIZE)
+        self._squish_image: pygame.Surface | None = None
+        if self._image is not None:
+            self._squish_image = pygame.transform.smoothscale(self._image, self.SQUISH_SIZE)
+
+    def update(self, now: int):
+        if self.dead:
+            return
+        self.rect.x -= int(self.speed + ENEMY_WALK_EXTRA)
+        if self.squished and (now - self.squish_at) > ENEMY_SQUISH_MS:
+            self.dead = True
+
+    def stomp(self, now: int):
+        self.squished = True
+        self.squish_at = now
+
+    def draw(self, surface: pygame.Surface):
+        if self.dead:
+            return
+        if self.squished:
+            img = self._squish_image
+            if img is not None:
+                r = img.get_rect(midbottom=self.rect.midbottom)
+                surface.blit(img, r)
+            else:
+                pygame.draw.ellipse(
+                    surface,
+                    (200, 80, 60),
+                    pygame.Rect(self.rect.x - 10, self.rect.bottom - self.SQUISH_SIZE[1], *self.SQUISH_SIZE),
+                )
+        else:
+            if self._image is not None:
+                surface.blit(self._image, self.rect)
+            else:
+                pygame.draw.rect(surface, (200, 80, 60), self.rect, border_radius=10)
+                pygame.draw.circle(surface, (255, 240, 200), (self.rect.centerx, self.rect.centery - 10), 14)
+
+    def get_hitbox(self) -> pygame.Rect:
+        return self.rect.inflate(-18, -14)
+
+    def get_stomp_zone(self) -> pygame.Rect:
+        """Top strip used to detect the player stomping from above."""
+        return pygame.Rect(self.rect.x + 8, self.rect.y - 2, self.rect.width - 16, 20)
+
+    @property
+    def is_offscreen(self) -> bool:
+        return self.rect.right < -10
+
+
 class KidRunGame:
     def __init__(self, action_source):
         self.action_source = action_source
@@ -535,6 +748,15 @@ class KidRunGame:
         self.last_heart_spawn_time = 0
         self.star_icon = SpriteLibrary.load_preview("star.png", (30, 30))
         self.heart_icon = SpriteLibrary.load_preview("heart.png", (28, 28))
+
+        self.platforms: list[FloatingPlatform] = []
+        self.coins: list[Coin] = []
+        self.enemies: list[Enemy] = []
+        self.last_platform_spawn_time = 0
+        self.last_coin_spawn_time = 0
+        self.last_enemy_spawn_time = 0
+        self.coin_count = 0
+
         self.mode_choice_index = 1 if self.action_source.enabled else 0
         self.last_mode_select_action = "IDLE"
         self.last_mode_select_action_at = 0
@@ -590,10 +812,40 @@ class KidRunGame:
         return Player(160, GROUND_Y), [], 0, "running", 0
 
     def spawn_obstacle(self, now: int):
-        if now - self.last_spawn_time < random.randint(1800, 2600):
+        # 1) Hard cap: never allow a crowded line of obstacles.
+        # For body/camera control, one active challenge + one upcoming challenge feels best.
+        if len(self.obstacles) >= MAX_ACTIVE_OBSTACLES:
             return
-        kind = "low" if self.score < 1200 else random.choice(["low", "high"])
-        obstacle = Obstacle(kind, SCREEN_WIDTH + random.randint(20, 140))
+
+        # 2) Time gap between obstacle spawns.
+        if now - self.last_spawn_time < random.randint(
+            OBSTACLE_MIN_SPAWN_MS,
+            OBSTACLE_MAX_SPAWN_MS,
+        ):
+            return
+
+        # 3) Do not spawn a new obstacle while the kid is already dealing with one.
+        danger_zone = pygame.Rect(
+            self.player.rect.x,
+            0,
+            PLAYER_DANGER_WIDTH,
+            SCREEN_HEIGHT,
+        )
+        for obstacle in self.obstacles:
+            if danger_zone.colliderect(obstacle.rect):
+                return
+
+        # 4) Keep strong horizontal distance between obstacles.
+        new_spawn_x = SCREEN_WIDTH + OBSTACLE_SPAWN_OFFSET_X
+        if self.obstacles:
+            rightmost_obstacle = max(self.obstacles, key=lambda obs: obs.rect.x)
+            if new_spawn_x - rightmost_obstacle.rect.x < MIN_OBSTACLE_DISTANCE:
+                return
+
+        # 5) Early game should teach only one action first: jump.
+        kind = "low" if self.score < EARLY_GAME_LOW_ONLY_SCORE else random.choice(["low", "high"])
+
+        obstacle = Obstacle(kind, new_spawn_x)
         obstacle.speed = self.scroll_speed
         self.obstacles.append(obstacle)
         self.last_spawn_time = now
@@ -701,7 +953,7 @@ class KidRunGame:
             return "Collect stars while you run"
 
         closest = min(self.obstacles, key=lambda obstacle: obstacle.rect.x)
-        if closest.rect.x - self.player.rect.x < 250:
+        if closest.rect.x - self.player.rect.x < 420:
             return "Duck now!" if closest.kind == "high" else "Jump now!"
         return "Keep moving for sparkles"
 
@@ -841,6 +1093,85 @@ class KidRunGame:
         pickup.speed = self.scroll_speed
         self.heart_pickups.append(pickup)
         self.last_heart_spawn_time = now
+
+    # ── Platform spawning ─────────────────────────────────────────────────────
+    def spawn_platform(self, now: int):
+        if self.score < PLATFORM_UNLOCK_SCORE:
+            return
+        if len(self.platforms) >= MAX_ACTIVE_PLATFORMS:
+            return
+        if now - self.last_platform_spawn_time < random.randint(PLATFORM_MIN_SPAWN_MS, PLATFORM_MAX_SPAWN_MS):
+            return
+
+        tiles = random.randint(PLATFORM_MIN_TILES, PLATFORM_MAX_TILES)
+        y = random.randint(PLATFORM_MIN_Y, PLATFORM_MAX_Y)
+        x = SCREEN_WIDTH + 60
+
+        # avoid vertically stacking platforms too close together
+        for plat in self.platforms:
+            if abs(plat.rect.y - y) < 58 and plat.rect.right > x - 180:
+                return
+
+        platform = FloatingPlatform(x, y, tiles)
+        platform.speed = self.scroll_speed
+        self.platforms.append(platform)
+        self.last_platform_spawn_time = now
+
+    # ── Coin spawning ─────────────────────────────────────────────────────────
+    def spawn_coins(self, now: int):
+        if now - self.last_coin_spawn_time < random.randint(COIN_MIN_SPAWN_MS, COIN_MAX_SPAWN_MS):
+            return
+        active = sum(1 for c in self.coins if not c.collected)
+        if active >= MAX_ACTIVE_COINS:
+            return
+
+        count = random.randint(COIN_GROUP_MIN, COIN_GROUP_MAX)
+
+        # 50 % chance: place coins on top of a visible platform
+        if self.platforms and random.random() < 0.5:
+            plat = random.choice(self.platforms)
+            if plat.rect.right < SCREEN_WIDTH + 300:
+                base_x = plat.rect.x + 10
+                base_y = plat.rect.y - COIN_SIZE - 14
+                count = min(count, plat.tiles + 1)
+                for i in range(count):
+                    coin = Coin(base_x + i * COIN_SPACING, base_y)
+                    coin.speed = self.scroll_speed
+                    self.coins.append(coin)
+                self.last_coin_spawn_time = now
+                return
+
+        # free-floating arc of coins
+        base_x = SCREEN_WIDTH + random.randint(40, 100)
+        base_y = random.randint(GROUND_Y - 220, GROUND_Y - 90)
+        for i in range(count):
+            coin = Coin(base_x + i * COIN_SPACING, base_y)
+            coin.speed = self.scroll_speed
+            self.coins.append(coin)
+        self.last_coin_spawn_time = now
+
+    # ── Enemy spawning ────────────────────────────────────────────────────────
+    def spawn_enemy(self, now: int):
+        if self.score < ENEMY_UNLOCK_SCORE:
+            return
+        if len([e for e in self.enemies if not e.dead]) >= MAX_ACTIVE_ENEMIES:
+            return
+        if now - self.last_enemy_spawn_time < random.randint(ENEMY_MIN_SPAWN_MS, ENEMY_MAX_SPAWN_MS):
+            return
+
+        # don't stack on top of an existing obstacle/enemy in the danger zone
+        danger_zone = pygame.Rect(self.player.rect.x, 0, PLAYER_DANGER_WIDTH + 220, SCREEN_HEIGHT)
+        for obstacle in self.obstacles:
+            if danger_zone.colliderect(obstacle.rect):
+                return
+        for enemy in self.enemies:
+            if danger_zone.colliderect(enemy.rect):
+                return
+
+        enemy = Enemy(SCREEN_WIDTH + random.randint(60, 160))
+        enemy.speed = self.scroll_speed
+        self.enemies.append(enemy)
+        self.last_enemy_spawn_time = now
 
     def spawn_hit_explosion(self, center: tuple[int, int]):
         for _ in range(18):
@@ -1058,6 +1389,27 @@ class KidRunGame:
             pickup.update()
         self.heart_pickups = [pickup for pickup in self.heart_pickups if not pickup.is_offscreen]
 
+        # ── Platforms ─────────────────────────────────────────────────────────
+        self.spawn_platform(now)
+        for plat in self.platforms:
+            plat.speed = self.scroll_speed
+            plat.update()
+        self.platforms = [p for p in self.platforms if not p.is_offscreen]
+
+        # ── Coins ──────────────────────────────────────────────────────────────
+        self.spawn_coins(now)
+        for coin in self.coins:
+            coin.speed = self.scroll_speed
+            coin.update()
+        self.coins = [c for c in self.coins if not c.is_offscreen]
+
+        # ── Enemies ────────────────────────────────────────────────────────────
+        self.spawn_enemy(now)
+        for enemy in self.enemies:
+            enemy.speed = self.scroll_speed
+            enemy.update(now)
+        self.enemies = [e for e in self.enemies if not e.is_offscreen and not e.dead]
+
         player_hitbox = self.player.get_hitbox()
         previous_hitbox = self.player.get_previous_hitbox()
         landed = False
@@ -1100,6 +1452,63 @@ class KidRunGame:
         if obstacle_to_remove is not None:
             self.obstacles.remove(obstacle_to_remove)
 
+        # ── Platform landing ───────────────────────────────────────────────────
+        for plat in self.platforms:
+            plat_rect = plat.get_platform_rect()
+            if (
+                self.player.velocity_y >= 0
+                and player_hitbox.colliderect(plat_rect.inflate(0, 18))
+                and previous_hitbox.bottom <= plat_rect.top + 16
+            ):
+                self.player.land_on_platform(plat_rect, plat.speed)
+                player_hitbox = self.player.get_hitbox()
+                landed = True
+
+        # ── Coin collection ────────────────────────────────────────────────────
+        collected_coins = [c for c in self.coins if not c.collected and player_hitbox.colliderect(c.get_hitbox())]
+        for coin in collected_coins:
+            coin.collected = True
+            self.score += COIN_VALUE
+            self.stars += COIN_STAR_VALUE
+            self.coin_count += 1
+            self.sound_bank.play("coin")
+            self.spawn_hit_explosion(coin.rect.center)
+        self.coins = [c for c in self.coins if not c.collected]
+
+        # ── Enemy stomp / side-hit ─────────────────────────────────────────────
+        enemy_to_remove = None
+        for enemy in self.enemies:
+            if enemy.squished or enemy.dead:
+                continue
+            stomp_zone = enemy.get_stomp_zone()
+            if (
+                self.player.velocity_y > 0
+                and player_hitbox.bottom <= stomp_zone.bottom + 10
+                and player_hitbox.colliderect(stomp_zone)
+            ):
+                enemy.stomp(now)
+                self.player.velocity_y = ENEMY_STOMP_BOUNCE
+                self.player.is_jumping = True
+                self.score += 100
+                self.sound_bank.play("stomp")
+                self.spawn_hit_explosion(stomp_zone.center)
+                player_hitbox = self.player.get_hitbox()
+            elif player_hitbox.colliderect(enemy.get_hitbox()):
+                self.lives -= 1
+                self.hit_flash_until = now + HIT_FLASH_MS
+                self.shake_until = now + SHAKE_MS
+                self.sound_bank.play("hit")
+                self.spawn_hit_explosion(player_hitbox.center)
+                if self.lives <= 0:
+                    self.game_state = "dying"
+                    self.player.start_death()
+                else:
+                    enemy_to_remove = enemy
+                break
+
+        if enemy_to_remove is not None and enemy_to_remove in self.enemies:
+            self.enemies.remove(enemy_to_remove)
+
         if landed and random.random() < 0.25:
             self.spawn_run_puff()
 
@@ -1128,6 +1537,21 @@ class KidRunGame:
             obstacle.update()
         self.obstacles = [obs for obs in self.obstacles if not obs.is_offscreen]
 
+        for plat in self.platforms:
+            plat.speed = self.scroll_speed
+            plat.update()
+        self.platforms = [p for p in self.platforms if not p.is_offscreen]
+
+        for coin in self.coins:
+            coin.speed = self.scroll_speed
+            coin.update()
+        self.coins = [c for c in self.coins if not c.is_offscreen]
+
+        for enemy in self.enemies:
+            enemy.speed = self.scroll_speed
+            enemy.update(now)
+        self.enemies = [e for e in self.enemies if not e.is_offscreen and not e.dead]
+
         self.bg_offset += int(self.scroll_speed * 0.4)
         self.ground_offset += self.scroll_speed
         self.update_particles()
@@ -1154,6 +1578,13 @@ class KidRunGame:
         self.heart_pickups = []
         self.hit_particles = []
         self.last_heart_spawn_time = 0
+        self.platforms = []
+        self.coins = []
+        self.enemies = []
+        self.last_platform_spawn_time = 0
+        self.last_coin_spawn_time = 0
+        self.last_enemy_spawn_time = 0
+        self.coin_count = 0
 
     def run(self):
         running = True
@@ -1208,9 +1639,15 @@ class KidRunGame:
             self.draw_scrolling_background()
             self.draw_scrolling_ground()
             self.draw_particles()
+            for plat in self.platforms:
+                plat.draw(self.screen)
             self.draw_hit_particles()
             for obstacle in self.obstacles:
                 obstacle.draw(self.screen)
+            for coin in self.coins:
+                coin.draw(self.screen)
+            for enemy in self.enemies:
+                enemy.draw(self.screen)
             for pickup in self.heart_pickups:
                 pickup.draw(self.screen)
 
