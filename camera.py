@@ -10,6 +10,7 @@ DUCK_HIP_DROP = 0.05
 RUN_SWITCH_THRESHOLD = 0.022
 RUN_IDLE_GRACE_MS = 2500
 JUMP_COOLDOWN_MS = 700
+JUMP_HOLD_MS = 430
 DUCK_COOLDOWN_MS = 400
 DUCK_HOLD_MS = 420
 CALIBRATION_HOLD_MS = 1200
@@ -33,6 +34,7 @@ class PoseActionDetector:
         self.base_hip_y = None
         self.last_hip_y = None
         self.last_jump_ms = 0
+        self.jump_until_ms = 0
         self.last_duck_ms = 0
         self.duck_until_ms = 0
         self.last_run_ms = 0
@@ -300,8 +302,6 @@ class PoseActionDetector:
         ok, frame = self.cap.read()
         if not ok:
             self.status_text = "Pose: no camera frame"
-            if now_ms - self.last_run_ms <= RUN_IDLE_GRACE_MS:
-                self.current_action = "RUN"
             return self.current_action
 
         frame = self.cv2.flip(frame, 1)
@@ -315,9 +315,7 @@ class PoseActionDetector:
                 self.calibration_progress = 0.0
                 self.status_text = "Stand here to calibrate"
                 return self.current_action
-            self.status_text = "Pose: body not detected"
-            if now_ms - self.last_run_ms <= RUN_IDLE_GRACE_MS:
-                self.current_action = "RUN"
+            self.status_text = "Step back into view"
             return self.current_action
 
         shoulder_ids = [self.left_shoulder_idx, self.right_shoulder_idx]
@@ -337,9 +335,7 @@ class PoseActionDetector:
                 return self.current_action
 
         if not play_visible and self.calibrated:
-            self.status_text = "Step back a little"
-            if now_ms - self.last_run_ms <= RUN_IDLE_GRACE_MS:
-                self.current_action = "RUN"
+            self.status_text = "Step back into view"
             return self.current_action
 
         self.body_visible = play_visible
@@ -410,24 +406,24 @@ class PoseActionDetector:
         jump_active = hip_up_velocity > JUMP_VELOCITY_THRESHOLD and can_jump and not duck_active
         if jump_active:
             self.last_jump_ms = now_ms
+            self.jump_until_ms = now_ms + JUMP_HOLD_MS
 
         if duck_active and now_ms - self.last_duck_ms >= DUCK_COOLDOWN_MS:
             self.last_duck_ms = now_ms
             self.duck_until_ms = now_ms + DUCK_HOLD_MS
 
+        jump_latched = now_ms <= self.jump_until_ms
         duck_latched = now_ms <= self.duck_until_ms
 
-        if jump_active:
+        if jump_latched:
             self.current_action = "JUMP"
         elif duck_latched:
             self.current_action = "DUCK"
-        elif run_active:
-            self.current_action = "RUN"
         else:
-            self.current_action = "IDLE"
+            self.current_action = "RUN"
 
         if self.current_action == "RUN":
-            self.status_text = "Great job, keep running"
+            self.status_text = "Auto-run on. Jump or duck!"
         elif self.current_action == "JUMP":
             self.status_text = "Jump"
         elif self.current_action == "DUCK":
